@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -15,9 +16,10 @@ import (
 )
 
 var (
-	_ resource.Resource                = &gatewayResource{}
-	_ resource.ResourceWithConfigure   = &gatewayResource{}
-	_ resource.ResourceWithImportState = &gatewayResource{}
+	_ resource.Resource                     = &gatewayResource{}
+	_ resource.ResourceWithConfigure        = &gatewayResource{}
+	_ resource.ResourceWithImportState      = &gatewayResource{}
+	_ resource.ResourceWithConfigValidators = &gatewayResource{}
 )
 
 func NewGatewayResource() resource.Resource {
@@ -28,20 +30,6 @@ type gatewayResource struct {
 	pd *providerData
 }
 
-type ipsecTunnelModel struct {
-	InsideIpv4Cidr       types.String `tfsdk:"inside_ipv4_cidr"`
-	InsideIpv6Cidr       types.String `tfsdk:"inside_ipv6_cidr"`
-	LocalIkePeerIdentity types.String `tfsdk:"local_ike_peer_identity"`
-	Psk                  types.String `tfsdk:"psk"`
-}
-
-var ipsecTunnelAttrTypes = map[string]attrType{
-	"inside_ipv4_cidr":        types.StringType,
-	"inside_ipv6_cidr":        types.StringType,
-	"local_ike_peer_identity": types.StringType,
-	"psk":                     types.StringType,
-}
-
 type ipsecGatewayModel struct {
 	DestinationAddress    types.String `tfsdk:"destination_address"`
 	IkeInitiator          types.Bool   `tfsdk:"ike_initiator"`
@@ -50,6 +38,7 @@ type ipsecGatewayModel struct {
 	RemoteIkePeerIdentity types.String `tfsdk:"remote_ike_peer_identity"`
 	TcpMss                types.Int64  `tfsdk:"tcp_mss"`
 	VpnProfile            types.String `tfsdk:"vpn_profile"`
+	Routing               types.Object `tfsdk:"routing"`
 	Tunnel1               types.Object `tfsdk:"tunnel1"`
 	Tunnel2               types.Object `tfsdk:"tunnel2"`
 }
@@ -62,21 +51,27 @@ var ipsecGatewayAttrTypes = map[string]attrType{
 	"remote_ike_peer_identity": types.StringType,
 	"tcp_mss":                  types.Int64Type,
 	"vpn_profile":              types.StringType,
+	"routing":                  types.ObjectType{AttrTypes: ipsecRoutingAttrTypes},
 	"tunnel1":                  types.ObjectType{AttrTypes: ipsecTunnelAttrTypes},
 	"tunnel2":                  types.ObjectType{AttrTypes: ipsecTunnelAttrTypes},
 }
 
 type gatewayResourceModel struct {
-	ID            types.String `tfsdk:"id"`
-	RegionID      types.Int64  `tfsdk:"region_id"`
-	VrfID         types.Int64  `tfsdk:"vrf_id"`
-	Speed         types.String `tfsdk:"speed"`
-	Description   types.String `tfsdk:"description"`
-	IpsecGateway  types.Object `tfsdk:"ipsec_gateway"`
-	Name          types.String `tfsdk:"name"`
-	Status        types.String `tfsdk:"status"`
-	SupportStatus types.String `tfsdk:"support_status"`
-	Type          types.String `tfsdk:"type"`
+	ID                types.String `tfsdk:"id"`
+	RegionID          types.Int64  `tfsdk:"region_id"`
+	VrfID             types.Int64  `tfsdk:"vrf_id"`
+	Speed             types.String `tfsdk:"speed"`
+	Description       types.String `tfsdk:"description"`
+	IpsecGateway      types.Object `tfsdk:"ipsec_gateway"`
+	IpsecGatewayPeers types.Object `tfsdk:"ipsec_gateway_peers"`
+	Aws               types.Object `tfsdk:"aws"`
+	Azure             types.Object `tfsdk:"azure"`
+	Gcp               types.Object `tfsdk:"gcp"`
+	Oci               types.Object `tfsdk:"oci"`
+	Name              types.String `tfsdk:"name"`
+	Status            types.String `tfsdk:"status"`
+	SupportStatus     types.String `tfsdk:"support_status"`
+	Type              types.String `tfsdk:"type"`
 }
 
 func (r *gatewayResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -85,8 +80,11 @@ func (r *gatewayResource) Metadata(ctx context.Context, req resource.MetadataReq
 
 func (r *gatewayResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "A Graphiant gateway service. Cloud-provider gateway types (AWS/Azure/GCP/OCI) and multi-peer " +
-			"IPsec (ipsec_gateway_peers) are not yet exposed — only region/VRF core fields and single-peer IPsec.",
+		Description: "A Graphiant gateway service: a site-to-site IPsec VPN gateway (ipsec_gateway_peers, or the " +
+			"single-peer ipsec_gateway) or a cloud connection gateway (aws, azure, gcp or oci). Set at most one of " +
+			"those blocks. Secrets (PSKs, BGP MD5 password, cloud keys and credentials) are write-only on the API " +
+			"side, so the configured values are kept in state rather than refreshed; tunnel inside CIDRs, local IKE " +
+			"identity and PSK are filled in by the API when left unset.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:      true,
@@ -118,7 +116,8 @@ func (r *gatewayResource) Schema(ctx context.Context, req resource.SchemaRequest
 				Computed: true,
 			},
 			"ipsec_gateway": schema.SingleNestedAttribute{
-				Optional: true,
+				Optional:    true,
+				Description: "Single-peer site-to-site IPsec VPN. For new configurations prefer ipsec_gateway_peers.",
 				Attributes: map[string]schema.Attribute{
 					"destination_address":      schema.StringAttribute{Optional: true},
 					"ike_initiator":            schema.BoolAttribute{Optional: true},
@@ -127,23 +126,31 @@ func (r *gatewayResource) Schema(ctx context.Context, req resource.SchemaRequest
 					"remote_ike_peer_identity": schema.StringAttribute{Optional: true},
 					"tcp_mss":                  schema.Int64Attribute{Optional: true},
 					"vpn_profile":              schema.StringAttribute{Optional: true},
-					"tunnel1":                  gatewayTunnelAttribute(),
-					"tunnel2":                  gatewayTunnelAttribute(),
+					"routing":                  ipsecRoutingAttribute(),
+					"tunnel1":                  ipsecTunnelAttribute(),
+					"tunnel2":                  ipsecTunnelAttribute(),
 				},
 			},
+			"ipsec_gateway_peers": ipsecGatewayPeersAttribute("Site-to-site IPsec VPN with one or more remote peers " +
+				"(the Portal's multi-peer IPsec gateway). Routing is shared across all peers."),
+			"aws":   awsGatewayAttribute(),
+			"azure": azureGatewayAttribute(),
+			"gcp":   gcpGatewayAttribute(),
+			"oci":   ociGatewayAttribute(),
 		},
 	}
 }
 
-func gatewayTunnelAttribute() schema.SingleNestedAttribute {
-	return schema.SingleNestedAttribute{
-		Optional: true,
-		Attributes: map[string]schema.Attribute{
-			"inside_ipv4_cidr":        schema.StringAttribute{Optional: true},
-			"inside_ipv6_cidr":        schema.StringAttribute{Optional: true},
-			"local_ike_peer_identity": schema.StringAttribute{Optional: true},
-			"psk":                     schema.StringAttribute{Optional: true, Sensitive: true},
-		},
+func (r *gatewayResource) ConfigValidators(ctx context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{
+		resourcevalidator.Conflicting(
+			path.MatchRoot("ipsec_gateway"),
+			path.MatchRoot("ipsec_gateway_peers"),
+			path.MatchRoot("aws"),
+			path.MatchRoot("azure"),
+			path.MatchRoot("gcp"),
+			path.MatchRoot("oci"),
+		),
 	}
 }
 
@@ -151,37 +158,8 @@ func (r *gatewayResource) Configure(ctx context.Context, req resource.ConfigureR
 	r.pd = configurePD(req.ProviderData, &resp.Diagnostics)
 }
 
-func buildIpsecTunnel(ctx context.Context, obj types.Object) (*sdk.ManaV2IPsecGatewayTunnelDetails, diag.Diagnostics) {
-	if obj.IsNull() || obj.IsUnknown() {
-		return nil, nil
-	}
-	var m ipsecTunnelModel
-	diags := obj.As(ctx, &m, objectAsOptions)
-	if diags.HasError() {
-		return nil, diags
-	}
-	return &sdk.ManaV2IPsecGatewayTunnelDetails{
-		InsideIpv4Cidr:       m.InsideIpv4Cidr.ValueStringPointer(),
-		InsideIpv6Cidr:       m.InsideIpv6Cidr.ValueStringPointer(),
-		LocalIkePeerIdentity: m.LocalIkePeerIdentity.ValueStringPointer(),
-		Psk:                  m.Psk.ValueStringPointer(),
-	}, nil
-}
-
-func applyIpsecTunnel(ctx context.Context, t *sdk.ManaV2IPsecGatewayTunnelDetails) (types.Object, diag.Diagnostics) {
-	if t == nil {
-		return types.ObjectNull(ipsecTunnelAttrTypes), nil
-	}
-	m := ipsecTunnelModel{
-		InsideIpv4Cidr:       types.StringPointerValue(t.InsideIpv4Cidr),
-		InsideIpv6Cidr:       types.StringPointerValue(t.InsideIpv6Cidr),
-		LocalIkePeerIdentity: types.StringPointerValue(t.LocalIkePeerIdentity),
-		Psk:                  types.StringPointerValue(t.Psk),
-	}
-	return types.ObjectValueFrom(ctx, ipsecTunnelAttrTypes, m)
-}
-
 func (m *gatewayResourceModel) buildDetails(ctx context.Context) (*sdk.ManaV2GatewayDetails, diag.Diagnostics) {
+	var diags diag.Diagnostics
 	details := &sdk.ManaV2GatewayDetails{
 		RegionId:    int32PtrFromInt64(m.RegionID),
 		VrfId:       m.VrfID.ValueInt64Pointer(),
@@ -189,17 +167,18 @@ func (m *gatewayResourceModel) buildDetails(ctx context.Context) (*sdk.ManaV2Gat
 		Description: m.Description.ValueStringPointer(),
 	}
 
-	if !m.IpsecGateway.IsNull() && !m.IpsecGateway.IsUnknown() {
+	if objectKnown(m.IpsecGateway) {
 		var ig ipsecGatewayModel
-		diags := m.IpsecGateway.As(ctx, &ig, objectAsOptions)
+		diags.Append(m.IpsecGateway.As(ctx, &ig, objectAsOptions)...)
 		if diags.HasError() {
 			return nil, diags
 		}
-		tunnel1, diags := buildIpsecTunnel(ctx, ig.Tunnel1)
-		if diags.HasError() {
-			return nil, diags
-		}
-		tunnel2, diags := buildIpsecTunnel(ctx, ig.Tunnel2)
+		tunnel1, d1 := buildIpsecTunnel(ctx, ig.Tunnel1)
+		diags.Append(d1...)
+		tunnel2, d2 := buildIpsecTunnel(ctx, ig.Tunnel2)
+		diags.Append(d2...)
+		routing, d3 := buildIpsecRouting(ctx, ig.Routing)
+		diags.Append(d3...)
 		if diags.HasError() {
 			return nil, diags
 		}
@@ -211,56 +190,135 @@ func (m *gatewayResourceModel) buildDetails(ctx context.Context) (*sdk.ManaV2Gat
 			RemoteIkePeerIdentity: ig.RemoteIkePeerIdentity.ValueStringPointer(),
 			TcpMss:                int32PtrFromInt64(ig.TcpMss),
 			VpnProfile:            ig.VpnProfile.ValueStringPointer(),
+			Routing:               routing,
 			Tunnel1:               tunnel1,
 			Tunnel2:               tunnel2,
 		}
 	}
 
-	return details, nil
+	peers, d := buildIpsecGatewayPeers(ctx, m.IpsecGatewayPeers)
+	diags.Append(d...)
+	details.IpsecGatewayPeers = peers
+
+	aws, d := buildAwsGateway(ctx, m.Aws)
+	diags.Append(d...)
+	details.Aws = aws
+
+	azure, d := buildAzureGateway(ctx, m.Azure)
+	diags.Append(d...)
+	details.Azure = azure
+
+	gcp, d := buildGcpGateway(ctx, m.Gcp)
+	diags.Append(d...)
+	details.Gcp = gcp
+
+	oci, d := buildOciGateway(ctx, m.Oci)
+	diags.Append(d...)
+	details.Oci = oci
+
+	if diags.HasError() {
+		return nil, diags
+	}
+	return details, diags
 }
 
-func (m *gatewayResourceModel) applyDetails(ctx context.Context, details *sdk.ManaV2GatewayDetails) diag.Diagnostics {
+// applyDetails refreshes the model from the API. The model's current values
+// are the prior values (plan after Create/Update, state on Read); importing is
+// true when there is no prior configuration to reconcile against.
+func (m *gatewayResourceModel) applyDetails(ctx context.Context, details *sdk.ManaV2GatewayDetails, importing bool) diag.Diagnostics {
+	var diags diag.Diagnostics
 	if details.RegionId != nil {
 		m.RegionID = types.Int64Value(int64(*details.RegionId))
 	}
-	m.VrfID = types.Int64PointerValue(details.VrfId)
-	m.Speed = types.StringPointerValue(details.Speed)
-	m.Description = types.StringPointerValue(details.Description)
+	m.VrfID = mergeInt64(details.VrfId, m.VrfID, false)
+	m.Speed = mergeString(details.Speed, m.Speed, !importing)
+	m.Description = mergeString(details.Description, m.Description, !importing)
 
-	if details.IpsecGateway == nil {
-		m.IpsecGateway = types.ObjectNull(ipsecGatewayAttrTypes)
-		return nil
+	ig, d := applyIpsecGateway(ctx, details.IpsecGateway, m.IpsecGateway, importing)
+	diags.Append(d...)
+	m.IpsecGateway = ig
+
+	peers, d := applyIpsecGatewayPeers(ctx, details.IpsecGatewayPeers, nullIfUnknown(m.IpsecGatewayPeers, ipsecGatewayPeersAttrTypes), importing)
+	diags.Append(d...)
+	m.IpsecGatewayPeers = peers
+
+	aws, d := applyAwsGateway(ctx, details.Aws, nullIfUnknown(m.Aws, awsGatewayAttrTypes), importing)
+	diags.Append(d...)
+	m.Aws = aws
+
+	azure, d := applyAzureGateway(ctx, details.Azure, nullIfUnknown(m.Azure, azureGatewayAttrTypes), importing)
+	diags.Append(d...)
+	m.Azure = azure
+
+	gcp, d := applyGcpGateway(ctx, details.Gcp, nullIfUnknown(m.Gcp, gcpGatewayAttrTypes), importing)
+	diags.Append(d...)
+	m.Gcp = gcp
+
+	oci, d := applyOciGateway(ctx, details.Oci, nullIfUnknown(m.Oci, ociGatewayAttrTypes), importing)
+	diags.Append(d...)
+	m.Oci = oci
+
+	return diags
+}
+
+// nullIfUnknown maps an unknown object (e.g. a whole block that is unknown in
+// the plan) to null so the apply helpers treat it as not configured.
+func nullIfUnknown(o types.Object, attrTypes map[string]attrType) types.Object {
+	if o.IsUnknown() {
+		return types.ObjectNull(attrTypes)
 	}
-	ig := details.IpsecGateway
-	tunnel1, diags := applyIpsecTunnel(ctx, ig.Tunnel1)
+	return o
+}
+
+func applyIpsecGateway(ctx context.Context, api *sdk.ManaV2IPsecGatewayDetails, prior types.Object, importing bool) (types.Object, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	prior = nullIfUnknown(prior, ipsecGatewayAttrTypes)
+	if !importing && prior.IsNull() {
+		return types.ObjectNull(ipsecGatewayAttrTypes), diags
+	}
+	if api == nil {
+		if importing {
+			return types.ObjectNull(ipsecGatewayAttrTypes), diags
+		}
+		api = &sdk.ManaV2IPsecGatewayDetails{}
+	}
+	keepNull := !importing
+	var p ipsecGatewayModel
+	if objectKnown(prior) {
+		diags.Append(prior.As(ctx, &p, objectAsOptions)...)
+		if diags.HasError() {
+			return types.ObjectNull(ipsecGatewayAttrTypes), diags
+		}
+	} else {
+		p.Routing = types.ObjectNull(ipsecRoutingAttrTypes)
+		p.Tunnel1 = types.ObjectNull(ipsecTunnelAttrTypes)
+		p.Tunnel2 = types.ObjectNull(ipsecTunnelAttrTypes)
+	}
+
+	routing, d := applyIpsecRouting(ctx, api.Routing, nullIfUnknown(p.Routing, ipsecRoutingAttrTypes), importing)
+	diags.Append(d...)
+	tunnel1, d := applyIpsecTunnel(ctx, api.Tunnel1, nullIfUnknown(p.Tunnel1, ipsecTunnelAttrTypes), importing)
+	diags.Append(d...)
+	tunnel2, d := applyIpsecTunnel(ctx, api.Tunnel2, nullIfUnknown(p.Tunnel2, ipsecTunnelAttrTypes), importing)
+	diags.Append(d...)
 	if diags.HasError() {
-		return diags
+		return types.ObjectNull(ipsecGatewayAttrTypes), diags
 	}
-	tunnel2, diags := applyIpsecTunnel(ctx, ig.Tunnel2)
-	if diags.HasError() {
-		return diags
-	}
-	igModel := ipsecGatewayModel{
-		DestinationAddress:    types.StringPointerValue(ig.DestinationAddress),
-		IkeInitiator:          types.BoolPointerValue(ig.IkeInitiator),
-		Name:                  types.StringPointerValue(ig.Name),
-		RemoteIkePeerIdentity: types.StringPointerValue(ig.RemoteIkePeerIdentity),
-		VpnProfile:            types.StringPointerValue(ig.VpnProfile),
+
+	obj, d := types.ObjectValueFrom(ctx, ipsecGatewayAttrTypes, ipsecGatewayModel{
+		DestinationAddress:    mergeString(api.DestinationAddress, p.DestinationAddress, keepNull),
+		IkeInitiator:          mergeBool(api.IkeInitiator, p.IkeInitiator, keepNull),
+		Mtu:                   mergeInt32(api.Mtu, p.Mtu, keepNull),
+		Name:                  mergeString(api.Name, p.Name, keepNull),
+		RemoteIkePeerIdentity: mergeString(api.RemoteIkePeerIdentity, p.RemoteIkePeerIdentity, keepNull),
+		TcpMss:                mergeInt32(api.TcpMss, p.TcpMss, keepNull),
+		VpnProfile:            mergeString(api.VpnProfile, p.VpnProfile, keepNull),
+		Routing:               routing,
 		Tunnel1:               tunnel1,
 		Tunnel2:               tunnel2,
-	}
-	if ig.Mtu != nil {
-		igModel.Mtu = types.Int64Value(int64(*ig.Mtu))
-	}
-	if ig.TcpMss != nil {
-		igModel.TcpMss = types.Int64Value(int64(*ig.TcpMss))
-	}
-	obj, diags := types.ObjectValueFrom(ctx, ipsecGatewayAttrTypes, igModel)
-	if diags.HasError() {
-		return diags
-	}
-	m.IpsecGateway = obj
-	return nil
+	})
+	diags.Append(d...)
+	return obj, diags
 }
 
 func int32PtrFromInt64(v types.Int64) *int32 {
@@ -298,6 +356,23 @@ func (m *gatewayResourceModel) applySummary(s *sdk.ManaV2GatewaySummary) {
 	m.Type = types.StringPointerValue(s.Type)
 }
 
+// clearUnknownComputed nulls the computed summary fields when the summary
+// listing doesn't include the gateway, so no unknown value is left in state.
+func (m *gatewayResourceModel) clearUnknownComputed() {
+	if m.Name.IsUnknown() {
+		m.Name = types.StringNull()
+	}
+	if m.Status.IsUnknown() {
+		m.Status = types.StringNull()
+	}
+	if m.SupportStatus.IsUnknown() {
+		m.SupportStatus = types.StringNull()
+	}
+	if m.Type.IsUnknown() {
+		m.Type = types.StringNull()
+	}
+}
+
 func (r *gatewayResource) readByID(ctx context.Context, id int64) (*sdk.ManaV2GatewayDetails, bool, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	out, httpResp, err := r.pd.api.DefaultAPI.V1GatewaysIdDetailsGet(ctx, id).Authorization(r.pd.token).Execute()
@@ -315,6 +390,32 @@ func (r *gatewayResource) readByID(ctx context.Context, id int64) (*sdk.ManaV2Ga
 		return nil, false, diags
 	}
 	return out.Details, true, diags
+}
+
+// refresh reads the gateway's details and summary into m. It's used after
+// Create and Update so values the API fills in (tunnel CIDRs, PSKs) land in
+// state.
+func (r *gatewayResource) refresh(ctx context.Context, m *gatewayResourceModel, id int64, importing bool) (bool, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	details, found, d := r.readByID(ctx, id)
+	diags.Append(d...)
+	if diags.HasError() || !found {
+		return found, diags
+	}
+	diags.Append(m.applyDetails(ctx, details, importing)...)
+	if diags.HasError() {
+		return true, diags
+	}
+	summary, found2, d2 := r.findSummary(ctx, m.ID.ValueString())
+	diags.Append(d2...)
+	if diags.HasError() {
+		return true, diags
+	}
+	if found2 {
+		m.applySummary(summary)
+	}
+	m.clearUnknownComputed()
+	return true, diags
 }
 
 func (r *gatewayResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -347,13 +448,14 @@ func (r *gatewayResource) Create(ctx context.Context, req resource.CreateRequest
 
 	plan.ID = types.StringValue(int64ID(*out.Id))
 
-	summary, found, diags2 := r.findSummary(ctx, plan.ID.ValueString())
+	found, diags2 := r.refresh(ctx, &plan, *out.Id, false)
 	resp.Diagnostics.Append(diags2...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if found {
-		plan.applySummary(summary)
+	if !found {
+		resp.Diagnostics.AddError("Unable to read created gateway", "gateway was created but could not be read back")
+		return
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
@@ -372,7 +474,10 @@ func (r *gatewayResource) Read(ctx context.Context, req resource.ReadRequest, re
 		return
 	}
 
-	details, found, diags := r.readByID(ctx, id)
+	// After import only the id is in state: take every value from the API.
+	importing := state.RegionID.IsNull()
+
+	found, diags := r.refresh(ctx, &state, id, importing)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -380,20 +485,6 @@ func (r *gatewayResource) Read(ctx context.Context, req resource.ReadRequest, re
 	if !found {
 		resp.State.RemoveResource(ctx)
 		return
-	}
-
-	resp.Diagnostics.Append(state.applyDetails(ctx, details)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	summary, found2, diags2 := r.findSummary(ctx, state.ID.ValueString())
-	resp.Diagnostics.Append(diags2...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if found2 {
-		state.applySummary(summary)
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
@@ -429,7 +520,7 @@ func (r *gatewayResource) Update(ctx context.Context, req resource.UpdateRequest
 		return
 	}
 
-	updated, found, diags2 := r.readByID(ctx, id)
+	found, diags2 := r.refresh(ctx, &plan, id, false)
 	resp.Diagnostics.Append(diags2...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -437,20 +528,6 @@ func (r *gatewayResource) Update(ctx context.Context, req resource.UpdateRequest
 	if !found {
 		resp.Diagnostics.AddError("Unable to update gateway", "gateway no longer exists")
 		return
-	}
-
-	resp.Diagnostics.Append(plan.applyDetails(ctx, updated)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	summary, found2, diags3 := r.findSummary(ctx, plan.ID.ValueString())
-	resp.Diagnostics.Append(diags3...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	if found2 {
-		plan.applySummary(summary)
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)

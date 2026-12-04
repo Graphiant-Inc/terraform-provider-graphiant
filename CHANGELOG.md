@@ -6,19 +6,61 @@ following the entry conventions from HashiCorp's
 entries are grouped as BREAKING CHANGES / NOTES / SECURITY / FEATURES / IMPROVEMENTS /
 BUG FIXES, each prefixed with the affected subsystem. Versioning tracks the
 Graphiant platform/SDK release the provider was built and tested against
-(e.g. `26.10.0` targets `graphiant-sdk-go` `v26.10.0`), not an independent
+(e.g. `26.11.0` targets `graphiant-sdk-go` `v26.11.0`), not an independent
 SemVer sequence starting from `0.1.0`/`1.0.0` — see
 [CONTRIBUTING.md](CONTRIBUTING.md#releasing) for how that plays out when
 cutting a new release.
 
-## Unreleased
+## 26.11.0 (December 4, 2026)
 
 BREAKING CHANGES:
 
 * provider: Building the provider from source now needs **Go 1.26.11** or
-  later (was 1.26.10), matching `graphiant-sdk-go`'s new minimum. This only
-  affects people who build the provider themselves; Terraform users of the
-  released binaries aren't affected.
+  later (was 1.26.10), matching `graphiant-sdk-go` `v26.11.0`'s minimum. This
+  only affects people who build the provider themselves; Terraform users of
+  the released binaries aren't affected.
+
+NOTES:
+
+* provider: Built against `graphiant-sdk-go` `v26.11.0` (`6a82210`). Per the
+  SDK changelog it has no breaking API changes, only new endpoints
+  (`GET`/`PATCH /v1/msp/regions/expected-inter-region-latencies`) and the
+  additive `aiEndpointTag` field on `AssuranceAppNameRecord` and
+  `AssuranceKpiMetric`.
+* resource/graphiant_gateway: `ipsec_gateway.tunnel1`/`tunnel2` attributes are
+  now Optional+Computed, so inside CIDRs, local IKE identity and PSK allocated
+  by the API are kept in state instead of failing the apply. Secrets (PSKs,
+  BGP MD5 password, cloud keys and credentials) keep their configured value
+  rather than being refreshed from the API, which doesn't return them.
+* resource/graphiant_device_config: The nested device config payload
+  (interfaces, circuits, routing, policies, services and other device-level
+  config) is deliberately not exposed in this resource and won't be: it is
+  one very large schema covering all device-level configuration. Use the
+  corresponding config modules in Automation Workflows
+  (`graphiant_playbook_config`/`graphiant_playbook_job`) instead; README's
+  device config how-to maps each config area to its bundle and module.
+* provider: The system object APIs (SNMP, syslog, IPFIX, global NTP, prefix
+  sets, BGP and Graphiant filters, VPN profiles and their site attachments)
+  will be decommissioned at the end of Q1 2027, so no native resources will be
+  added for them.
+  Manage them with the System Objects bundle in Automation Workflows (new
+  README how-to).
+
+FEATURES:
+
+* resource/graphiant_gateway: Added `ipsec_gateway_peers`, the multi-peer
+  site-to-site IPsec VPN gateway (one or more remote peers, shared BGP or
+  static `routing`), and `routing` on the single-peer `ipsec_gateway`.
+* resource/graphiant_gateway: Added cloud connection gateways: `aws` (Direct
+  Connect, incl. Direct Connect gateway / Transit Gateway / VPC associations),
+  `azure` (ExpressRoute), `gcp` (Interconnect) and `oci` (FastConnect). At
+  most one of `ipsec_gateway`, `ipsec_gateway_peers`, `aws`, `azure`, `gcp`
+  and `oci` can be set.
+* resource/graphiant_b2b_consumer: Added `policy.site_to_site_vpn` (region,
+  notification emails and `ipsec_gateway_peers`) so a Data Exchange accept can
+  build the site-to-site VPN to the consumer's devices, matching the Ansible
+  `accept_invitation` workflow, and `policy.global_object_ops` to attach or
+  detach routing policies on the gateway devices.
 
 SECURITY:
 

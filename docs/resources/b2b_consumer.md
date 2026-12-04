@@ -16,15 +16,52 @@ The consumer side of a B2B ('partner') data exchange match (graphiant_b2b_match)
 # No import support: the API has no get-by-consumer-id endpoint (see the
 # resource description), so this resource is created via Terraform and
 # managed for the lifetime of the config, but cannot be imported.
+#
+# The consumer usually lives in a different tenant from the producer service,
+# customer and match: use a second, aliased provider block for it.
 resource "graphiant_b2b_consumer" "partner_accept" {
+  provider = graphiant.consumer
+
   customer_id = graphiant_b2b_customer.partner.id
   match_id    = graphiant_b2b_match.partner_match.id
   service_id  = graphiant_b2b_producer_service.partner_peering.id
 
   policy = {
+    sites = [{ sites = [12345] }]
+
     consumer_lan_segments = {
       "200" = {
         consumer_prefixes = ["10.50.0.0/16"]
+      }
+    }
+
+    # Site-to-site IPsec VPN from the Graphiant gateways to the consumer's own
+    # VPN devices, built as part of the acceptance.
+    site_to_site_vpn = {
+      region_id = 1
+      emails    = ["noc@partner.example"]
+
+      ipsec_gateway_peers = {
+        name = "partner"
+        routing = {
+          bgp = {
+            peer_asn         = 65275
+            md5_password     = var.bgp_md5_password
+            send_community   = true
+            address_families = { ipv4 = {} }
+          }
+        }
+        remote_peers = [{
+          name                     = "peer-1"
+          destination_address      = "0.0.0.0"
+          mtu                      = 1400
+          tcp_mss                  = 1360
+          remote_ike_peer_identity = "partner"
+          ike_initiator            = false
+          vpn_profile              = "partner-profile"
+          tunnel1                  = { inside_ipv4_cidr = "169.254.0.0/30" }
+          tunnel2                  = { inside_ipv4_cidr = "169.254.0.4/30" }
+        }]
       }
     }
   }
@@ -55,7 +92,9 @@ Required:
 
 Optional:
 
+- `global_object_ops` (Attributes Map) Routing policies to attach to or detach from the gateway devices in this acceptance, keyed by device id. Not refreshed from the API: the configured value is kept. (see [below for nested schema](#nestedatt--policy--global_object_ops))
 - `nat_translation_mode` (Attributes) Exactly one of centralized / decentralized / peer_to_peer should be set (not enforced by a validator). (see [below for nested schema](#nestedatt--policy--nat_translation_mode))
+- `site_to_site_vpn` (Attributes) Site-to-site IPsec VPN from the Graphiant gateways to the consumer's own VPN devices, built as part of the acceptance. (see [below for nested schema](#nestedatt--policy--site_to_site_vpn))
 - `sites` (Attributes List) (see [below for nested schema](#nestedatt--policy--sites))
 
 <a id="nestedatt--policy--consumer_lan_segments"></a>
@@ -65,6 +104,14 @@ Optional:
 
 - `consumer_prefixes` (List of String)
 - `service_prefix_dnat` (Map of String)
+
+
+<a id="nestedatt--policy--global_object_ops"></a>
+### Nested Schema for `policy.global_object_ops`
+
+Optional:
+
+- `routing_policy_ops` (Map of String) Keyed by routing policy name; value "Attach" or "Detach".
 
 
 <a id="nestedatt--policy--nat_translation_mode"></a>
@@ -115,6 +162,109 @@ Optional:
 
 - `outside_nat_prefix` (String)
 - `prefix` (String)
+
+
+
+<a id="nestedatt--policy--site_to_site_vpn"></a>
+### Nested Schema for `policy.site_to_site_vpn`
+
+Optional:
+
+- `emails` (List of String) Email addresses for service notifications.
+- `ipsec_gateway_peers` (Attributes) IPsec gateway with one or more remote peers. Routing is shared across all peers. (see [below for nested schema](#nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers))
+- `region_id` (Number) Graphiant region where the gateway devices run (see graphiant_regions).
+
+<a id="nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers"></a>
+### Nested Schema for `policy.site_to_site_vpn.ipsec_gateway_peers`
+
+Required:
+
+- `name` (String) Prefix for the IPsec interface names, which are created as {name}-{remote peer name} on each gateway device.
+- `remote_peers` (Attributes List) One entry per remote VPN device. Each peer gets tunnel1 on the first gateway device and tunnel2 on the second. (see [below for nested schema](#nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers--remote_peers))
+
+Optional:
+
+- `routing` (Attributes) Routing over the tunnels: set either bgp or static. (see [below for nested schema](#nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers--routing))
+
+<a id="nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers--remote_peers"></a>
+### Nested Schema for `policy.site_to_site_vpn.ipsec_gateway_peers.remote_peers`
+
+Required:
+
+- `name` (String) Peer name, unique within remote_peers.
+
+Optional:
+
+- `destination_address` (String) Remote peer's WAN IP; 0.0.0.0 accepts any address.
+- `ike_initiator` (Boolean) Whether Graphiant initiates IKE.
+- `mtu` (Number) Tunnel MTU (e.g. 1400).
+- `remote_ike_peer_identity` (String) Remote peer's IKE identity (WAN IP or FQDN).
+- `tcp_mss` (Number) TCP MSS clamp (e.g. 1360).
+- `tunnel1` (Attributes) (see [below for nested schema](#nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers--remote_peers--tunnel1))
+- `tunnel2` (Attributes) (see [below for nested schema](#nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers--remote_peers--tunnel2))
+- `vpn_profile` (String) Name of the VPN profile (IKE/IPsec parameters).
+
+<a id="nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers--remote_peers--tunnel1"></a>
+### Nested Schema for `policy.site_to_site_vpn.ipsec_gateway_peers.remote_peers.tunnel1`
+
+Optional:
+
+- `inside_ipv4_cidr` (String) Tunnel inside IPv4 CIDR (e.g. a /30 from 169.254.0.0/16). Allocated by the API when unset.
+- `inside_ipv6_cidr` (String) Tunnel inside IPv6 CIDR. Allocated by the API when unset.
+- `local_ike_peer_identity` (String) Local IKE identity. Defaults to the gateway's WAN IP when unset.
+- `psk` (String, Sensitive) IKE pre-shared key. Generated by the API when unset.
+
+
+<a id="nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers--remote_peers--tunnel2"></a>
+### Nested Schema for `policy.site_to_site_vpn.ipsec_gateway_peers.remote_peers.tunnel2`
+
+Optional:
+
+- `inside_ipv4_cidr` (String) Tunnel inside IPv4 CIDR (e.g. a /30 from 169.254.0.0/16). Allocated by the API when unset.
+- `inside_ipv6_cidr` (String) Tunnel inside IPv6 CIDR. Allocated by the API when unset.
+- `local_ike_peer_identity` (String) Local IKE identity. Defaults to the gateway's WAN IP when unset.
+- `psk` (String, Sensitive) IKE pre-shared key. Generated by the API when unset.
+
+
+
+<a id="nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers--routing"></a>
+### Nested Schema for `policy.site_to_site_vpn.ipsec_gateway_peers.routing`
+
+Optional:
+
+- `bgp` (Attributes) One BGP neighbor per remote peer, per tunnel, per gateway device. (see [below for nested schema](#nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers--routing--bgp))
+- `static` (Attributes) (see [below for nested schema](#nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers--routing--static))
+
+<a id="nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers--routing--bgp"></a>
+### Nested Schema for `policy.site_to_site_vpn.ipsec_gateway_peers.routing.bgp`
+
+Optional:
+
+- `address_families` (Attributes Map) Keyed by address family: "ipv4" and/or "ipv6". (see [below for nested schema](#nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers--routing--bgp--address_families))
+- `hold_timer` (Number) Hold timer in seconds (portal default 90).
+- `keepalive_timer` (Number) Keepalive timer in seconds.
+- `md5_password` (String, Sensitive) BGP MD5 password. Not refreshed from the API: the configured value is kept.
+- `peer_asn` (Number) Remote peer's ASN.
+- `send_community` (Boolean) Send BGP communities (portal default false).
+
+<a id="nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers--routing--bgp--address_families"></a>
+### Nested Schema for `policy.site_to_site_vpn.ipsec_gateway_peers.routing.bgp.address_families`
+
+Optional:
+
+- `inbound_policy` (String) Name of the inbound BGP filter.
+- `outbound_policy` (String) Name of the outbound BGP filter.
+
+
+
+<a id="nestedatt--policy--site_to_site_vpn--ipsec_gateway_peers--routing--static"></a>
+### Nested Schema for `policy.site_to_site_vpn.ipsec_gateway_peers.routing.static`
+
+Optional:
+
+- `destination_prefixes` (List of String) Remote prefixes routed over the tunnels.
+
+
 
 
 

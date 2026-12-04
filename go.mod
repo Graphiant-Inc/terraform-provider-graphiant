@@ -3,7 +3,7 @@ module github.com/Graphiant-Inc/terraform-provider-graphiant
 go 1.26.11
 
 require (
-	github.com/Graphiant-Inc/graphiant-sdk-go v0.0.0-20261029183127-0e6bbbe6f7a9
+	github.com/Graphiant-Inc/graphiant-sdk-go v0.0.0-20261204103814-d3898a400ed7
 	github.com/hashicorp/terraform-plugin-framework v1.19.0
 	github.com/hashicorp/terraform-plugin-framework-validators v0.19.0
 	github.com/hashicorp/terraform-plugin-go v0.31.0

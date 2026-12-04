@@ -3,31 +3,65 @@
 page_title: "graphiant_gateway Resource - terraform-provider-graphiant"
 subcategory: ""
 description: |-
-  A Graphiant gateway service. Cloud-provider gateway types (AWS/Azure/GCP/OCI) and multi-peer IPsec (ipsec_gateway_peers) are not yet exposed — only region/VRF core fields and single-peer IPsec.
+  A Graphiant gateway service: a site-to-site IPsec VPN gateway (ipsec_gateway_peers, or the single-peer ipsec_gateway) or a cloud connection gateway (aws, azure, gcp or oci). Set at most one of those blocks. Secrets (PSKs, BGP MD5 password, cloud keys and credentials) are write-only on the API side, so the configured values are kept in state rather than refreshed; tunnel inside CIDRs, local IKE identity and PSK are filled in by the API when left unset.
 ---
 
 # graphiant_gateway (Resource)
 
-A Graphiant gateway service. Cloud-provider gateway types (AWS/Azure/GCP/OCI) and multi-peer IPsec (ipsec_gateway_peers) are not yet exposed — only region/VRF core fields and single-peer IPsec.
+A Graphiant gateway service: a site-to-site IPsec VPN gateway (ipsec_gateway_peers, or the single-peer ipsec_gateway) or a cloud connection gateway (aws, azure, gcp or oci). Set at most one of those blocks. Secrets (PSKs, BGP MD5 password, cloud keys and credentials) are write-only on the API side, so the configured values are kept in state rather than refreshed; tunnel inside CIDRs, local IKE identity and PSK are filled in by the API when left unset.
 
 ## Example Usage
 
 ```terraform
-resource "graphiant_gateway" "ipsec" {
+# Site-to-site IPsec VPN gateway with one or more remote peers. Each peer gets
+# tunnel1 on the first gateway device and tunnel2 on the second. Tunnel inside
+# CIDRs, local IKE identity and PSKs are allocated by the API when left unset.
+resource "graphiant_gateway" "s2s" {
+  region_id = 1
+  vrf_id    = 100
+
+  ipsec_gateway_peers = {
+    name = "s2s-partner"
+
+    routing = {
+      bgp = {
+        peer_asn        = 65275
+        hold_timer      = 180
+        keepalive_timer = 60
+        md5_password    = var.bgp_md5_password
+        send_community  = true
+        address_families = {
+          ipv4 = { inbound_policy = "partner-in", outbound_policy = "partner-out" }
+        }
+      }
+    }
+
+    remote_peers = [
+      {
+        name                     = "peer-1"
+        destination_address      = "203.0.113.10"
+        mtu                      = 1400
+        tcp_mss                  = 1360
+        remote_ike_peer_identity = "203.0.113.10"
+        ike_initiator            = false
+        vpn_profile              = "partner-profile"
+        tunnel1                  = { inside_ipv4_cidr = "169.254.0.0/30", psk = var.peer1_tunnel1_psk }
+        tunnel2                  = { inside_ipv4_cidr = "169.254.0.4/30", psk = var.peer1_tunnel2_psk }
+      },
+    ]
+  }
+}
+
+# Cloud connection gateway (set exactly one of aws, azure, gcp or oci).
+resource "graphiant_gateway" "azure" {
   region_id = 1
   vrf_id    = 100
   speed     = "1G"
 
-  ipsec_gateway = {
-    destination_address      = "203.0.113.10"
-    ike_initiator            = true
-    vpn_profile              = "default"
-    remote_ike_peer_identity = "peer.example.com"
-
-    tunnel1 = {
-      inside_ipv4_cidr = "169.254.0.0/30"
-      psk              = var.ipsec_psk
-    }
+  azure = {
+    service_key        = var.expressroute_service_key
+    ms_peering_vlan_id = 200
+    routing_policy     = "azure-routes"
   }
 }
 ```
@@ -42,8 +76,13 @@ resource "graphiant_gateway" "ipsec" {
 
 ### Optional
 
+- `aws` (Attributes) AWS Direct Connect connection. (see [below for nested schema](#nestedatt--aws))
+- `azure` (Attributes) Azure ExpressRoute connection. (see [below for nested schema](#nestedatt--azure))
 - `description` (String)
-- `ipsec_gateway` (Attributes) (see [below for nested schema](#nestedatt--ipsec_gateway))
+- `gcp` (Attributes) Google Cloud Interconnect connection. (see [below for nested schema](#nestedatt--gcp))
+- `ipsec_gateway` (Attributes) Single-peer site-to-site IPsec VPN. For new configurations prefer ipsec_gateway_peers. (see [below for nested schema](#nestedatt--ipsec_gateway))
+- `ipsec_gateway_peers` (Attributes) Site-to-site IPsec VPN with one or more remote peers (the Portal's multi-peer IPsec gateway). Routing is shared across all peers. (see [below for nested schema](#nestedatt--ipsec_gateway_peers))
+- `oci` (Attributes) Oracle Cloud FastConnect connection. (see [below for nested schema](#nestedatt--oci))
 - `speed` (String)
 
 ### Read-Only
@@ -53,6 +92,100 @@ resource "graphiant_gateway" "ipsec" {
 - `status` (String)
 - `support_status` (String)
 - `type` (String)
+
+<a id="nestedatt--aws"></a>
+### Nested Schema for `aws`
+
+Optional:
+
+- `account_id` (String) AWS account id that owns the Direct Connect connection.
+- `advance_settings` (Attributes) (see [below for nested schema](#nestedatt--aws--advance_settings))
+- `transit_connection` (Attributes) Direct Connect gateway / Transit Gateway attachment. (see [below for nested schema](#nestedatt--aws--transit_connection))
+
+<a id="nestedatt--aws--advance_settings"></a>
+### Nested Schema for `aws.advance_settings`
+
+Optional:
+
+- `address_family` (String)
+- `allowed_prefixes` (List of String)
+- `amazon_bgp_router_ip` (String)
+- `bgp_auth_key` (String, Sensitive) BGP authentication key. Not refreshed from the API: the configured value is kept.
+- `customer_bgp_router_ip` (String)
+- `is_jumbo` (Boolean) Use jumbo frames.
+
+
+<a id="nestedatt--aws--transit_connection"></a>
+### Nested Schema for `aws.transit_connection`
+
+Optional:
+
+- `access_key_id` (String, Sensitive) AWS access key id used to set up the attachment. Not refreshed from the API.
+- `customer_asn` (Number)
+- `direct_connect_gateway` (Attributes) Direct Connect gateway and its Transit Gateway / VPC associations. transit_gateways is not refreshed from the API outside import: the configured value is kept. (see [below for nested schema](#nestedatt--aws--transit_connection--direct_connect_gateway))
+- `region` (String) AWS region, e.g. us-east-1.
+- `secret_access_key` (String, Sensitive) AWS secret access key used to set up the attachment. Not refreshed from the API.
+
+<a id="nestedatt--aws--transit_connection--direct_connect_gateway"></a>
+### Nested Schema for `aws.transit_connection.direct_connect_gateway`
+
+Optional:
+
+- `asn` (Number)
+- `id` (String)
+- `name` (String)
+- `transit_gateways` (Attributes List) (see [below for nested schema](#nestedatt--aws--transit_connection--direct_connect_gateway--transit_gateways))
+
+<a id="nestedatt--aws--transit_connection--direct_connect_gateway--transit_gateways"></a>
+### Nested Schema for `aws.transit_connection.direct_connect_gateway.transit_gateways`
+
+Optional:
+
+- `asn` (Number)
+- `id` (String)
+- `vpcs` (Attributes List) (see [below for nested schema](#nestedatt--aws--transit_connection--direct_connect_gateway--transit_gateways--vpcs))
+
+<a id="nestedatt--aws--transit_connection--direct_connect_gateway--transit_gateways--vpcs"></a>
+### Nested Schema for `aws.transit_connection.direct_connect_gateway.transit_gateways.vpcs`
+
+Optional:
+
+- `id` (String)
+- `subnets` (Attributes List) (see [below for nested schema](#nestedatt--aws--transit_connection--direct_connect_gateway--transit_gateways--vpcs--subnets))
+
+<a id="nestedatt--aws--transit_connection--direct_connect_gateway--transit_gateways--vpcs--subnets"></a>
+### Nested Schema for `aws.transit_connection.direct_connect_gateway.transit_gateways.vpcs.subnets`
+
+Optional:
+
+- `cidr` (String)
+- `id` (String)
+
+
+
+
+
+
+
+<a id="nestedatt--azure"></a>
+### Nested Schema for `azure`
+
+Optional:
+
+- `ms_peering_vlan_id` (Number) Microsoft peering VLAN id.
+- `routing_policy` (String) Name of the routing policy (Graphiant filter) applied to the cloud connection.
+- `service_key` (String, Sensitive) ExpressRoute circuit service key. Not refreshed from the API: the configured value is kept.
+
+
+<a id="nestedatt--gcp"></a>
+### Nested Schema for `gcp`
+
+Optional:
+
+- `description` (String)
+- `pairing_key` (String, Sensitive) Interconnect pairing key. Not refreshed from the API: the configured value is kept.
+- `routing_policy` (String) Name of the routing policy (Graphiant filter) applied to the cloud connection.
+
 
 <a id="nestedatt--ipsec_gateway"></a>
 ### Nested Schema for `ipsec_gateway`
@@ -64,20 +197,60 @@ Optional:
 - `mtu` (Number)
 - `name` (String)
 - `remote_ike_peer_identity` (String)
+- `routing` (Attributes) Routing over the tunnels: set either bgp or static. (see [below for nested schema](#nestedatt--ipsec_gateway--routing))
 - `tcp_mss` (Number)
 - `tunnel1` (Attributes) (see [below for nested schema](#nestedatt--ipsec_gateway--tunnel1))
 - `tunnel2` (Attributes) (see [below for nested schema](#nestedatt--ipsec_gateway--tunnel2))
 - `vpn_profile` (String)
+
+<a id="nestedatt--ipsec_gateway--routing"></a>
+### Nested Schema for `ipsec_gateway.routing`
+
+Optional:
+
+- `bgp` (Attributes) One BGP neighbor per remote peer, per tunnel, per gateway device. (see [below for nested schema](#nestedatt--ipsec_gateway--routing--bgp))
+- `static` (Attributes) (see [below for nested schema](#nestedatt--ipsec_gateway--routing--static))
+
+<a id="nestedatt--ipsec_gateway--routing--bgp"></a>
+### Nested Schema for `ipsec_gateway.routing.bgp`
+
+Optional:
+
+- `address_families` (Attributes Map) Keyed by address family: "ipv4" and/or "ipv6". (see [below for nested schema](#nestedatt--ipsec_gateway--routing--bgp--address_families))
+- `hold_timer` (Number) Hold timer in seconds (portal default 90).
+- `keepalive_timer` (Number) Keepalive timer in seconds.
+- `md5_password` (String, Sensitive) BGP MD5 password. Not refreshed from the API: the configured value is kept.
+- `peer_asn` (Number) Remote peer's ASN.
+- `send_community` (Boolean) Send BGP communities (portal default false).
+
+<a id="nestedatt--ipsec_gateway--routing--bgp--address_families"></a>
+### Nested Schema for `ipsec_gateway.routing.bgp.address_families`
+
+Optional:
+
+- `inbound_policy` (String) Name of the inbound BGP filter.
+- `outbound_policy` (String) Name of the outbound BGP filter.
+
+
+
+<a id="nestedatt--ipsec_gateway--routing--static"></a>
+### Nested Schema for `ipsec_gateway.routing.static`
+
+Optional:
+
+- `destination_prefixes` (List of String) Remote prefixes routed over the tunnels.
+
+
 
 <a id="nestedatt--ipsec_gateway--tunnel1"></a>
 ### Nested Schema for `ipsec_gateway.tunnel1`
 
 Optional:
 
-- `inside_ipv4_cidr` (String)
-- `inside_ipv6_cidr` (String)
-- `local_ike_peer_identity` (String)
-- `psk` (String, Sensitive)
+- `inside_ipv4_cidr` (String) Tunnel inside IPv4 CIDR (e.g. a /30 from 169.254.0.0/16). Allocated by the API when unset.
+- `inside_ipv6_cidr` (String) Tunnel inside IPv6 CIDR. Allocated by the API when unset.
+- `local_ike_peer_identity` (String) Local IKE identity. Defaults to the gateway's WAN IP when unset.
+- `psk` (String, Sensitive) IKE pre-shared key. Generated by the API when unset.
 
 
 <a id="nestedatt--ipsec_gateway--tunnel2"></a>
@@ -85,10 +258,114 @@ Optional:
 
 Optional:
 
-- `inside_ipv4_cidr` (String)
-- `inside_ipv6_cidr` (String)
-- `local_ike_peer_identity` (String)
-- `psk` (String, Sensitive)
+- `inside_ipv4_cidr` (String) Tunnel inside IPv4 CIDR (e.g. a /30 from 169.254.0.0/16). Allocated by the API when unset.
+- `inside_ipv6_cidr` (String) Tunnel inside IPv6 CIDR. Allocated by the API when unset.
+- `local_ike_peer_identity` (String) Local IKE identity. Defaults to the gateway's WAN IP when unset.
+- `psk` (String, Sensitive) IKE pre-shared key. Generated by the API when unset.
+
+
+
+<a id="nestedatt--ipsec_gateway_peers"></a>
+### Nested Schema for `ipsec_gateway_peers`
+
+Required:
+
+- `name` (String) Prefix for the IPsec interface names, which are created as {name}-{remote peer name} on each gateway device.
+- `remote_peers` (Attributes List) One entry per remote VPN device. Each peer gets tunnel1 on the first gateway device and tunnel2 on the second. (see [below for nested schema](#nestedatt--ipsec_gateway_peers--remote_peers))
+
+Optional:
+
+- `routing` (Attributes) Routing over the tunnels: set either bgp or static. (see [below for nested schema](#nestedatt--ipsec_gateway_peers--routing))
+
+<a id="nestedatt--ipsec_gateway_peers--remote_peers"></a>
+### Nested Schema for `ipsec_gateway_peers.remote_peers`
+
+Required:
+
+- `name` (String) Peer name, unique within remote_peers.
+
+Optional:
+
+- `destination_address` (String) Remote peer's WAN IP; 0.0.0.0 accepts any address.
+- `ike_initiator` (Boolean) Whether Graphiant initiates IKE.
+- `mtu` (Number) Tunnel MTU (e.g. 1400).
+- `remote_ike_peer_identity` (String) Remote peer's IKE identity (WAN IP or FQDN).
+- `tcp_mss` (Number) TCP MSS clamp (e.g. 1360).
+- `tunnel1` (Attributes) (see [below for nested schema](#nestedatt--ipsec_gateway_peers--remote_peers--tunnel1))
+- `tunnel2` (Attributes) (see [below for nested schema](#nestedatt--ipsec_gateway_peers--remote_peers--tunnel2))
+- `vpn_profile` (String) Name of the VPN profile (IKE/IPsec parameters).
+
+<a id="nestedatt--ipsec_gateway_peers--remote_peers--tunnel1"></a>
+### Nested Schema for `ipsec_gateway_peers.remote_peers.tunnel1`
+
+Optional:
+
+- `inside_ipv4_cidr` (String) Tunnel inside IPv4 CIDR (e.g. a /30 from 169.254.0.0/16). Allocated by the API when unset.
+- `inside_ipv6_cidr` (String) Tunnel inside IPv6 CIDR. Allocated by the API when unset.
+- `local_ike_peer_identity` (String) Local IKE identity. Defaults to the gateway's WAN IP when unset.
+- `psk` (String, Sensitive) IKE pre-shared key. Generated by the API when unset.
+
+
+<a id="nestedatt--ipsec_gateway_peers--remote_peers--tunnel2"></a>
+### Nested Schema for `ipsec_gateway_peers.remote_peers.tunnel2`
+
+Optional:
+
+- `inside_ipv4_cidr` (String) Tunnel inside IPv4 CIDR (e.g. a /30 from 169.254.0.0/16). Allocated by the API when unset.
+- `inside_ipv6_cidr` (String) Tunnel inside IPv6 CIDR. Allocated by the API when unset.
+- `local_ike_peer_identity` (String) Local IKE identity. Defaults to the gateway's WAN IP when unset.
+- `psk` (String, Sensitive) IKE pre-shared key. Generated by the API when unset.
+
+
+
+<a id="nestedatt--ipsec_gateway_peers--routing"></a>
+### Nested Schema for `ipsec_gateway_peers.routing`
+
+Optional:
+
+- `bgp` (Attributes) One BGP neighbor per remote peer, per tunnel, per gateway device. (see [below for nested schema](#nestedatt--ipsec_gateway_peers--routing--bgp))
+- `static` (Attributes) (see [below for nested schema](#nestedatt--ipsec_gateway_peers--routing--static))
+
+<a id="nestedatt--ipsec_gateway_peers--routing--bgp"></a>
+### Nested Schema for `ipsec_gateway_peers.routing.bgp`
+
+Optional:
+
+- `address_families` (Attributes Map) Keyed by address family: "ipv4" and/or "ipv6". (see [below for nested schema](#nestedatt--ipsec_gateway_peers--routing--bgp--address_families))
+- `hold_timer` (Number) Hold timer in seconds (portal default 90).
+- `keepalive_timer` (Number) Keepalive timer in seconds.
+- `md5_password` (String, Sensitive) BGP MD5 password. Not refreshed from the API: the configured value is kept.
+- `peer_asn` (Number) Remote peer's ASN.
+- `send_community` (Boolean) Send BGP communities (portal default false).
+
+<a id="nestedatt--ipsec_gateway_peers--routing--bgp--address_families"></a>
+### Nested Schema for `ipsec_gateway_peers.routing.bgp.address_families`
+
+Optional:
+
+- `inbound_policy` (String) Name of the inbound BGP filter.
+- `outbound_policy` (String) Name of the outbound BGP filter.
+
+
+
+<a id="nestedatt--ipsec_gateway_peers--routing--static"></a>
+### Nested Schema for `ipsec_gateway_peers.routing.static`
+
+Optional:
+
+- `destination_prefixes` (List of String) Remote prefixes routed over the tunnels.
+
+
+
+
+<a id="nestedatt--oci"></a>
+### Nested Schema for `oci`
+
+Optional:
+
+- `description` (String)
+- `fast_connect_ocid` (String) OCID of the FastConnect virtual circuit.
+- `routing_policy` (String) Name of the routing policy (Graphiant filter) applied to the cloud connection.
 
 ## Import
 

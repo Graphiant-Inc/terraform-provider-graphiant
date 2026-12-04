@@ -9,9 +9,9 @@ recommend always running the latest release.
 
 | Version | Supported          | Notes                                                              |
 |---------|--------------------|--------------------------------------------------------------------|
-| 26.10.x | :white_check_mark: | Current release (latest: **26.10.0**, `graphiant-sdk-go` `v26.10.0`) |
-| 26.9.x  | :white_check_mark: | Previous release (latest: **26.9.0**, `graphiant-sdk-go` `v26.9.0`) |
-| < 26.9  | :x:                | No longer supported; upgrade to a supported release                |
+| 26.11.x | :white_check_mark: | Current release (latest: **26.11.0**, `graphiant-sdk-go` `v26.11.0`) |
+| 26.10.x | :white_check_mark: | Previous release (latest: **26.10.0**, `graphiant-sdk-go` `v26.10.0`) |
+| < 26.10 | :x:                | No longer supported; upgrade to a supported release                  |
 | main    | :white_check_mark: | Active development                                                 |
 
 This table will be updated as new versions are released, the same way

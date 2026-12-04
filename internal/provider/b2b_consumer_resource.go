@@ -36,16 +36,40 @@ type b2bConsumerLanPrefixesModel struct {
 	ServicePrefixDnat types.Map  `tfsdk:"service_prefix_dnat"`
 }
 
+type b2bConsumerSiteToSiteVpnModel struct {
+	RegionID          types.Int64  `tfsdk:"region_id"`
+	Emails            types.List   `tfsdk:"emails"`
+	IpsecGatewayPeers types.Object `tfsdk:"ipsec_gateway_peers"`
+}
+
+var b2bConsumerSiteToSiteVpnAttrTypes = map[string]attrType{
+	"region_id":           types.Int64Type,
+	"emails":              types.ListType{ElemType: types.StringType},
+	"ipsec_gateway_peers": types.ObjectType{AttrTypes: ipsecGatewayPeersAttrTypes},
+}
+
+type b2bGlobalObjectOpsModel struct {
+	RoutingPolicyOps types.Map `tfsdk:"routing_policy_ops"`
+}
+
+var b2bGlobalObjectOpsAttrTypes = map[string]attrType{
+	"routing_policy_ops": types.MapType{ElemType: types.StringType},
+}
+
 var b2bConsumerPolicyAttrTypes = map[string]attrType{
 	"consumer_lan_segments": types.MapType{ElemType: types.ObjectType{AttrTypes: b2bConsumerLanPrefixesAttrTypes}},
 	"nat_translation_mode":  types.ObjectType{AttrTypes: b2bNatModeAttrTypes},
 	"sites":                 types.ListType{ElemType: b2bSiteInfoListType},
+	"site_to_site_vpn":      types.ObjectType{AttrTypes: b2bConsumerSiteToSiteVpnAttrTypes},
+	"global_object_ops":     types.MapType{ElemType: types.ObjectType{AttrTypes: b2bGlobalObjectOpsAttrTypes}},
 }
 
 type b2bConsumerPolicyModel struct {
 	ConsumerLanSegments types.Map    `tfsdk:"consumer_lan_segments"`
 	NatTranslationMode  types.Object `tfsdk:"nat_translation_mode"`
 	Sites               types.List   `tfsdk:"sites"`
+	SiteToSiteVpn       types.Object `tfsdk:"site_to_site_vpn"`
+	GlobalObjectOps     types.Map    `tfsdk:"global_object_ops"`
 }
 
 type b2bConsumerResourceModel struct {
@@ -101,6 +125,38 @@ func (r *b2bConsumerResource) Schema(ctx context.Context, req resource.SchemaReq
 					},
 					"nat_translation_mode": b2bNatModeAttribute(),
 					"sites":                b2bSitesAttribute(),
+					"site_to_site_vpn": schema.SingleNestedAttribute{
+						Optional: true,
+						Description: "Site-to-site IPsec VPN from the Graphiant gateways to the consumer's own VPN devices, " +
+							"built as part of the acceptance.",
+						Attributes: map[string]schema.Attribute{
+							"region_id": schema.Int64Attribute{
+								Optional:    true,
+								Description: "Graphiant region where the gateway devices run (see graphiant_regions).",
+							},
+							"emails": schema.ListAttribute{
+								Optional:    true,
+								ElementType: types.StringType,
+								Description: "Email addresses for service notifications.",
+							},
+							"ipsec_gateway_peers": ipsecGatewayPeersAttribute("IPsec gateway with one or more remote peers. " +
+								"Routing is shared across all peers."),
+						},
+					},
+					"global_object_ops": schema.MapNestedAttribute{
+						Optional: true,
+						Description: "Routing policies to attach to or detach from the gateway devices in this acceptance, " +
+							"keyed by device id. Not refreshed from the API: the configured value is kept.",
+						NestedObject: schema.NestedAttributeObject{
+							Attributes: map[string]schema.Attribute{
+								"routing_policy_ops": schema.MapAttribute{
+									Optional:    true,
+									ElementType: types.StringType,
+									Description: `Keyed by routing policy name; value "Attach" or "Detach".`,
+								},
+							},
+						},
+					},
 				},
 			},
 		},
@@ -151,17 +207,128 @@ func buildB2bConsumerPolicy(ctx context.Context, obj types.Object) (*sdk.ManaV2E
 	diags.Append(d2...)
 	policy.Sites = sites
 
+	s2s, d3 := buildB2bConsumerSiteToSiteVpn(ctx, m.SiteToSiteVpn)
+	diags.Append(d3...)
+	policy.SiteToSiteVpn = s2s
+
+	ops, d4 := buildB2bGlobalObjectOps(ctx, m.GlobalObjectOps)
+	diags.Append(d4...)
+	policy.GlobalObjectOps = ops
+
 	if diags.HasError() {
 		return nil, diags
 	}
 	return policy, diags
 }
 
-func applyB2bConsumerPolicy(ctx context.Context, policy *sdk.ManaV2ExtranetServiceConsumerPolicy) (types.Object, diag.Diagnostics) {
+func buildB2bConsumerSiteToSiteVpn(ctx context.Context, obj types.Object) (*sdk.ManaV2GuestConsumerSiteToSiteVpnConfig, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	if !objectKnown(obj) {
+		return nil, diags
+	}
+	var m b2bConsumerSiteToSiteVpnModel
+	diags.Append(obj.As(ctx, &m, objectAsOptions)...)
+	if diags.HasError() {
+		return nil, diags
+	}
+	emails, d := knownStringList(ctx, m.Emails)
+	diags.Append(d...)
+	peers, d2 := buildIpsecGatewayPeers(ctx, m.IpsecGatewayPeers)
+	diags.Append(d2...)
+	if diags.HasError() {
+		return nil, diags
+	}
+	return &sdk.ManaV2GuestConsumerSiteToSiteVpnConfig{
+		RegionId:          knownInt32Pointer(m.RegionID),
+		Emails:            emails,
+		IpsecGatewayPeers: peers,
+	}, diags
+}
+
+func buildB2bGlobalObjectOps(ctx context.Context, m types.Map) (*map[string]sdk.ManaV2GlobalObjectServiceOps, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	if m.IsNull() || m.IsUnknown() {
+		return nil, diags
+	}
+	var byDevice map[string]b2bGlobalObjectOpsModel
+	diags.Append(m.ElementsAs(ctx, &byDevice, false)...)
+	if diags.HasError() {
+		return nil, diags
+	}
+	out := make(map[string]sdk.ManaV2GlobalObjectServiceOps, len(byDevice))
+	for device, ops := range byDevice {
+		var o sdk.ManaV2GlobalObjectServiceOps
+		if !ops.RoutingPolicyOps.IsNull() && !ops.RoutingPolicyOps.IsUnknown() {
+			var rp map[string]string
+			diags.Append(ops.RoutingPolicyOps.ElementsAs(ctx, &rp, false)...)
+			o.RoutingPolicyOps = &rp
+		}
+		out[device] = o
+	}
+	return &out, diags
+}
+
+// applyB2bConsumerSiteToSiteVpn refreshes site_to_site_vpn against the prior
+// (planned or stored) value. There is no import for this resource, so a block
+// the configuration leaves unset always stays null.
+func applyB2bConsumerSiteToSiteVpn(ctx context.Context, api *sdk.ManaV2GuestConsumerSiteToSiteVpnConfig, prior types.Object) (types.Object, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	if !objectKnown(prior) {
+		return types.ObjectNull(b2bConsumerSiteToSiteVpnAttrTypes), diags
+	}
+	if api == nil {
+		api = &sdk.ManaV2GuestConsumerSiteToSiteVpnConfig{}
+	}
+	var p b2bConsumerSiteToSiteVpnModel
+	diags.Append(prior.As(ctx, &p, objectAsOptions)...)
+	if diags.HasError() {
+		return types.ObjectNull(b2bConsumerSiteToSiteVpnAttrTypes), diags
+	}
+	emails, d := mergeStringList(ctx, api.Emails, p.Emails, true)
+	diags.Append(d...)
+	peers, d2 := applyIpsecGatewayPeers(ctx, api.IpsecGatewayPeers, nullIfUnknown(p.IpsecGatewayPeers, ipsecGatewayPeersAttrTypes), false)
+	diags.Append(d2...)
+	if diags.HasError() {
+		return types.ObjectNull(b2bConsumerSiteToSiteVpnAttrTypes), diags
+	}
+	obj, d3 := types.ObjectValueFrom(ctx, b2bConsumerSiteToSiteVpnAttrTypes, b2bConsumerSiteToSiteVpnModel{
+		RegionID:          mergeInt32(api.RegionId, p.RegionID, true),
+		Emails:            emails,
+		IpsecGatewayPeers: peers,
+	})
+	diags.Append(d3...)
+	return obj, diags
+}
+
+// applyB2bConsumerPolicy builds the policy object from the API. s2sFallback is
+// the response's top-level siteToSiteVpn, used when the policy doesn't carry
+// one; prior is the planned or stored policy, which site_to_site_vpn and
+// global_object_ops are reconciled against.
+func applyB2bConsumerPolicy(ctx context.Context, policy *sdk.ManaV2ExtranetServiceConsumerPolicy, s2sFallback *sdk.ManaV2GuestConsumerSiteToSiteVpnConfig, prior types.Object) (types.Object, diag.Diagnostics) {
 	if policy == nil {
 		return types.ObjectNull(b2bConsumerPolicyAttrTypes), nil
 	}
 	var diags diag.Diagnostics
+
+	priorS2s := types.ObjectNull(b2bConsumerSiteToSiteVpnAttrTypes)
+	priorOps := types.MapNull(types.ObjectType{AttrTypes: b2bGlobalObjectOpsAttrTypes})
+	if objectKnown(prior) {
+		var pm b2bConsumerPolicyModel
+		diags.Append(prior.As(ctx, &pm, objectAsOptions)...)
+		if diags.HasError() {
+			return types.ObjectNull(b2bConsumerPolicyAttrTypes), diags
+		}
+		priorS2s = pm.SiteToSiteVpn
+		if !pm.GlobalObjectOps.IsUnknown() {
+			priorOps = pm.GlobalObjectOps
+		}
+	}
+	apiS2s := policy.SiteToSiteVpn
+	if apiS2s == nil {
+		apiS2s = s2sFallback
+	}
+	s2s, dS2s := applyB2bConsumerSiteToSiteVpn(ctx, apiS2s, priorS2s)
+	diags.Append(dS2s...)
 
 	byLan := make(map[string]b2bConsumerLanPrefixesModel, len(policy.ConsumerLanSegments))
 	for k, v := range policy.ConsumerLanSegments {
@@ -192,6 +359,8 @@ func applyB2bConsumerPolicy(ctx context.Context, policy *sdk.ManaV2ExtranetServi
 		ConsumerLanSegments: lanSegments,
 		NatTranslationMode:  natMode,
 		Sites:               sites,
+		SiteToSiteVpn:       s2s,
+		GlobalObjectOps:     priorOps,
 	})
 	diags.Append(diags2...)
 	return obj, diags
@@ -244,7 +413,7 @@ func (m *b2bConsumerResourceModel) applyFromGet(ctx context.Context, out *sdk.V1
 		}
 	}
 
-	policyObj, diags := applyB2bConsumerPolicy(ctx, out.Policy)
+	policyObj, diags := applyB2bConsumerPolicy(ctx, out.Policy, out.SiteToSiteVpn, m.Policy)
 	if diags.HasError() {
 		return diags
 	}
