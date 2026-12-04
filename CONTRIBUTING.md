@@ -555,10 +555,10 @@ deletes real objects; use a disposable test tenant.
 
 This provider's version tracks the Graphiant platform/SDK release it was
 built and tested against, rather than an independent SemVer sequence — e.g.
-`v26.10.0` pairs with `graphiant-sdk-go v26.10.0`. When re-syncing against a
+`v26.11.0` pairs with `graphiant-sdk-go v26.11.0`. When re-syncing against a
 new SDK release, tag with the matching version; for a provider-only fix
 against the same SDK version, increment the patch component instead (e.g.
-`v26.10.1`).
+`v26.11.1`).
 
 **[publish.yml](.github/workflows/publish.yml)** builds cross-platform
 binaries via [GoReleaser](https://goreleaser.com) (per
@@ -566,8 +566,8 @@ binaries via [GoReleaser](https://goreleaser.com) (per
 (required for the Terraform Registry), and publishes a GitHub release with
 everything attached. It triggers either way:
 
-- **Push a tag matching `v*`** (e.g. `git tag v26.10.0 && git push origin
-  v26.10.0`) — goes straight to the build/sign/publish steps.
+- **Push a tag matching `v*`** (e.g. `git tag v26.11.0 && git push origin
+  v26.11.0`) — goes straight to the build/sign/publish steps.
 - **Run it manually** from the Actions tab (`workflow_dispatch`, with a
   `version` input) — first checks that the caller has `admin` or `maintain`
   permission on the repo, then creates and pushes the tag (a no-op if it

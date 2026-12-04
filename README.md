@@ -158,8 +158,10 @@ create/read/update/delete endpoints:
 - **Enterprise/MSP** (`graphiant_enterprise`) — enterprise and MSP tenants,
   including credits/billing (`credit_limit`, `enterprise_contract`) — the API
   has no standalone credits resource.
-- **Gateway service** (`graphiant_gateway`) — region/VRF-scoped gateways with
-  core IPsec configuration.
+- **Gateway service** (`graphiant_gateway`) — region/VRF-scoped gateways:
+  site-to-site IPsec VPN (multi-peer `ipsec_gateway_peers` or single-peer
+  `ipsec_gateway`, with BGP or static routing) and cloud connections (AWS,
+  Azure, GCP, OCI).
 - **Data exchange — public VIF** (`graphiant_public_vif`) — gateway Public VIF
   services.
 - **Data exchange — local** (`graphiant_extranet`) — intra-tenant route-sharing
@@ -294,7 +296,7 @@ resource "graphiant_user" "jane" {
 | Resource | `graphiant_custom_app` | Create/update/delete custom apps |
 | Resource | `graphiant_site_list` | Create/delete global site lists; `name` is force-new (no update endpoint field) |
 | Resource | `graphiant_enterprise` | Create/update/delete enterprise/MSP tenants, including credits/billing |
-| Resource | `graphiant_gateway` | Create/update/delete gateways (core + single-peer IPsec) |
+| Resource | `graphiant_gateway` | Create/update/delete gateways (site-to-site IPsec, multi- or single-peer; AWS/Azure/GCP/OCI cloud connections) |
 | Resource | `graphiant_public_vif` | Create/update/delete Public VIF data exchange services |
 | Resource | `graphiant_extranet` | Create/update/delete local (intra-tenant) data exchange policies |
 | Resource | `graphiant_b2b_producer_service` | Create/update/delete a B2B partner producer service |
@@ -600,6 +602,13 @@ resource "graphiant_b2b_consumer" "accept" {
 }
 ```
 
+To build the site-to-site VPN to the consumer's own VPN devices as part of the
+accept, add `policy.site_to_site_vpn` (region, notification emails and
+`ipsec_gateway_peers`, the same block `graphiant_gateway` uses). When the
+consumer is a separate tenant, give its resources their own aliased provider
+block (`provider = graphiant.consumer`). See
+[the resource example](examples/resources/graphiant_b2b_consumer/resource.tf).
+
 `graphiant_b2b_consumer` isn't importable, so once applied, manage it only
 through this same Terraform config going forward.
 
@@ -620,12 +629,42 @@ resource "graphiant_device_config" "edge1" {
 }
 ```
 
-It does not cover BGP, interfaces, NAT/security/traffic policy, site-to-site
-VPN, LAG, DHCP relay, NTP, OSPFv2, static routes, VRRP, MACsec, or prefix/port
-lists — see the resource's schema description for the full list and why. For
-those, use the matching Automation Workflows bundle through
-`graphiant_playbook_config`/`graphiant_playbook_job` instead (see
-[How-to: run an automation workflow](#how-to-run-an-automation-workflow)).
+The nested device config payload (BGP, interfaces, circuits, NAT/security/
+traffic policy, site-to-site VPN, LAG, DHCP relay, NTP, OSPFv2, static routes,
+VRRP, MACsec, prefix/port lists and so on) is deliberately **not** exposed in
+this resource, and won't be: it is one very large schema covering all
+device-level configuration. Use the corresponding config modules in
+Automation Workflows instead, through
+`graphiant_playbook_config`/`graphiant_playbook_job` (see
+[How-to: run an automation workflow](#how-to-run-an-automation-workflow)):
+
+| Config area | Bundle | Module keys |
+|---|---|---|
+| Interfaces and circuits | `network_bundle` | `interface_config_file`, `circuit_config_file` |
+| Site-to-site IPsec, static routes, BGP | `routing_bundle` | `site_to_site_vpn_config_file`, `static_routes_config_file`, `bgp_config_file` |
+| Traffic/security/NAT policy, prefix/port lists | `policies_bundle` | `traffic_policy_config_file`, `security_policy_config_file`, `nat_policy_config_file`, `prefix_port_list_config_file` |
+| Edge services, DHCP relay, device NTP | `services_bundle` | `edge_services_config_file`, `dhcp_relay_config_file`, `ntp_config_file` |
+
+Those modules build the payload, compare it with the device's current config,
+and run the dry-run, approval and post-deploy checks for you. For a setting no
+module covers yet, the fallback is to push the raw payload yourself to
+`PUT /v1/devices/{deviceId}/config` with the
+[Go SDK](https://github.com/Graphiant-Inc/graphiant-sdk-go/blob/main/docs/V1DevicesDeviceIdConfigPutRequest.md)
+(see graphiant-playbooks'
+[sample_device_config_payload.yaml](https://github.com/Graphiant-Inc/graphiant-playbooks/blob/main/ansible_collections/graphiant/naas/configs/sample_device_config_payload.yaml)
+for the payload shape); you then own the payload and the state checks.
+
+### How-to: manage system objects
+
+The system object APIs (SNMP, syslog, IPFIX, global NTP, prefix sets, BGP and
+Graphiant filters, VPN profiles, and attaching them to sites) will be
+decommissioned at the end of Q1 2027, so this provider won't add native
+resources for them. Manage
+them with the System Objects bundle (`system_objects_bundle`) through
+`graphiant_playbook_config`/`graphiant_playbook_job`, e.g. the
+`snmp_services_config_file`, `syslog_services_config_file`,
+`ipfix_services_config_file`, `vpn_profiles_config_file` and
+`attach_objects_config_file` modules.
 
 ### How-to: run an automation workflow
 
